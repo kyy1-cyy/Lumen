@@ -240,6 +240,7 @@ def run_episodes_watcher():
 
     out_doc = {
         "updated_at": int(time.time()),
+        "total_items": len(set(next_airing.keys()) | set(catalog.keys())),
         "airing": next_airing,
         "catalog": catalog,
     }
