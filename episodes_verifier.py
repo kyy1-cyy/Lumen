@@ -131,6 +131,7 @@ def run_verifier():
 
     out_doc = {
         "updated_at": int(time.time()),
+        "total_items": len(set(airing.keys()) | set(catalog.keys())),
         "airing": airing,
         "catalog": catalog,
     }
