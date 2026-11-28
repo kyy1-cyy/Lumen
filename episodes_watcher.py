@@ -40,7 +40,7 @@ def fetch_vidspark_tv_index():
     return seen
 
 
-def inspect_airing_show(tmdb_id, fallback_title, fallback_year, today_str, cutoff_str):
+def inspect_tv_show(tmdb_id, fallback_title, fallback_year, today_str, cutoff_str, already_in_catalog):
     try:
         r = watcher.get_session().get(
             f"{watcher.TMDB_BASE}/tv/{tmdb_id}?api_key={watcher.TMDB_KEY}",
@@ -64,7 +64,8 @@ def inspect_airing_show(tmdb_id, fallback_title, fallback_year, today_str, cutof
             is_airing = True
         elif status in ("returning series", "in production") and last_air and last_air >= cutoff_str:
             is_airing = True
-        if not is_airing:
+
+        if already_in_catalog and not is_airing:
             return None
 
         season_num = 0
@@ -72,6 +73,10 @@ def inspect_airing_show(tmdb_id, fallback_title, fallback_year, today_str, cutof
             season_num = int(last_ep["season_number"])
         elif isinstance(next_ep, dict) and int(next_ep.get("season_number") or 0) > 0:
             season_num = int(next_ep["season_number"])
+        else:
+            valid_seasons = [int(s.get("season_number") or 0) for s in (root.get("seasons") or []) if int(s.get("season_number") or 0) > 0]
+            if valid_seasons:
+                season_num = max(valid_seasons)
         if season_num <= 0:
             return None
 
@@ -88,6 +93,8 @@ def inspect_airing_show(tmdb_id, fallback_title, fallback_year, today_str, cutof
             if en > 0 and air and air <= today_str:
                 aired_eps.append(en)
         aired_eps = sorted(set(aired_eps))
+        if not aired_eps:
+            return None
         title = (root.get("name") or fallback_title).strip()
         first_air = (root.get("first_air_date") or "").strip()
         year = int(first_air[:4]) if len(first_air) >= 4 and first_air[:4].isdigit() else fallback_year
@@ -97,6 +104,7 @@ def inspect_airing_show(tmdb_id, fallback_title, fallback_year, today_str, cutof
             "year": year,
             "season": season_num,
             "aired": aired_eps,
+            "is_airing": is_airing,
         }
     except Exception:
         return None
@@ -174,18 +182,26 @@ def run_episodes_watcher():
     tv_index = fetch_vidspark_tv_index()
     print(f"Fetched Vidspark TV index: {len(tv_index)} shows")
 
-    airing_shows = []
+    shows_to_check = []
     with ThreadPoolExecutor(max_workers=12) as pool:
         futs = [
-            pool.submit(inspect_airing_show, tid, info[0], info[1], today_str, cutoff_str)
+            pool.submit(
+                inspect_tv_show,
+                tid,
+                info[0],
+                info[1],
+                today_str,
+                cutoff_str,
+                str(tid) in catalog,
+            )
             for tid, info in tv_index.items()
         ]
         for f in as_completed(futs):
             res = f.result()
             if res is not None:
-                airing_shows.append(res)
-    airing_shows.sort(key=lambda x: x["tmdb"])
-    print(f"Currently airing non-anime shows in Vidspark index: {len(airing_shows)}")
+                shows_to_check.append(res)
+    shows_to_check.sort(key=lambda x: (0 if x["is_airing"] else 1, x["tmdb"]))
+    print(f"Shows to check (airing + new in Vidspark): {len(shows_to_check)}")
 
     tor_sess = None
     try:
@@ -196,7 +212,7 @@ def run_episodes_watcher():
     probes_used = 0
     newly_confirmed = 0
 
-    for show in airing_shows:
+    for show in shows_to_check:
         tid = show["tmdb"]
         skey = str(tid)
         season = show["season"]
@@ -231,12 +247,14 @@ def run_episodes_watcher():
                 print(f"NOT YET   {show['title']} ({tid}) S{season}E{ep}")
 
         sorted_eps = sorted(confirmed)
-        next_airing[skey] = {
-            "season": season,
-            "episodes": sorted_eps,
-        }
-        cat_seasons[str(season)] = sorted_eps
-        catalog[skey] = cat_seasons
+        if show["is_airing"] or skey in next_airing:
+            next_airing[skey] = {
+                "season": season,
+                "episodes": sorted_eps,
+            }
+        if sorted_eps:
+            cat_seasons[str(season)] = sorted_eps
+            catalog[skey] = cat_seasons
 
     out_doc = {
         "updated_at": int(time.time()),
