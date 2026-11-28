@@ -137,6 +137,104 @@ def check_cineby(tmdb_id, title, year, season, episode):
     return False
 
 
+MOVY_CONFIG_URL = "https://lumenapp.stream/api/movy-config"
+MOVY_OPEN_URL = "https://lumenapp.stream/api/movy-open"
+_movy_cfg_cache = None
+_movy_seed_cache = {}
+_movy_rate_limited = False
+_movy_last_call = 0.0
+
+
+def _get_movy_cfg():
+    global _movy_cfg_cache
+    if _movy_cfg_cache is not None:
+        return _movy_cfg_cache
+    try:
+        r = watcher.get_session().get(MOVY_CONFIG_URL, headers={"User-Agent": watcher.UA}, timeout=(5, 8))
+        if r.status_code == 200:
+            _movy_cfg_cache = r.json()
+            return _movy_cfg_cache
+    except Exception:
+        pass
+    _movy_cfg_cache = {
+        "apiBase": "https://api.wecollege.net",
+        "origin": "https://www.movy.sx",
+        "referer": "https://www.movy.sx/",
+        "userAgent": watcher.UA,
+        "enc": "2",
+    }
+    return _movy_cfg_cache
+
+
+def check_movy_nashville(tmdb_id, title, year, season, episode, tor_sess):
+    global _movy_rate_limited, _movy_last_call
+    if _movy_rate_limited:
+        return False
+    wait = 1.1 - (time.time() - _movy_last_call)
+    if wait > 0:
+        time.sleep(wait)
+    _movy_last_call = time.time()
+    cfg = _get_movy_cfg()
+    api_base = str(cfg.get("apiBase") or "https://api.wecollege.net").rstrip("/")
+    hdr = {
+        "Origin": cfg.get("origin") or "https://www.movy.sx",
+        "Referer": cfg.get("referer") or "https://www.movy.sx/",
+        "User-Agent": cfg.get("userAgent") or watcher.UA,
+    }
+    sess = tor_sess if tor_sess is not None else watcher.get_session()
+    proxies = watcher.TOR_PROXIES if tor_sess is not None else None
+    try:
+        now = time.time()
+        cached_seed = _movy_seed_cache.get(tmdb_id)
+        if cached_seed and cached_seed[1] > now:
+            seed = cached_seed[0]
+        else:
+            sr = sess.get(f"{api_base}/seed?mediaId={tmdb_id}", headers=hdr, proxies=proxies, timeout=(6, 10))
+            if sr.status_code == 429:
+                _movy_rate_limited = True
+                return False
+            if sr.status_code != 200:
+                return False
+            sd = sr.json()
+            seed = str(sd.get("seed") or "").strip()
+            if not seed:
+                return False
+            ttl = max(10, int(sd.get("ttlMs") or 30000) // 1000)
+            _movy_seed_cache[tmdb_id] = (seed, now + ttl - 4)
+
+        params = urllib.parse.urlencode({
+            "title": title,
+            "mediaType": "tv",
+            "year": str(year) if year > 0 else "",
+            "tmdbId": str(tmdb_id),
+            "seasonId": str(season),
+            "episodeId": str(episode),
+            "enc": str(cfg.get("enc") or "2"),
+            "seed": seed,
+        })
+        r = sess.get(f"{api_base}/nashville/sources?{params}", headers=hdr, proxies=proxies, timeout=(6, 10))
+        if r.status_code == 429:
+            _movy_rate_limited = True
+            return False
+        if r.status_code != 200:
+            return False
+        raw = r.text.strip()
+        if not raw:
+            return False
+        op = watcher.get_session().post(
+            MOVY_OPEN_URL,
+            json={"tmdb": tmdb_id, "seed": seed, "payload": raw},
+            headers={"User-Agent": watcher.UA},
+            timeout=(5, 8),
+        )
+        if op.status_code != 200:
+            return False
+        srcs = op.json().get("sources") or []
+        return len(srcs) > 0 and bool(srcs[0].get("url"))
+    except Exception:
+        return False
+
+
 def probe_episode_available(tmdb_id, title, year, season, episode, tor_sess):
     try:
         m, _ = watcher.resolve_vidspark(tmdb_id, season, episode)
@@ -159,6 +257,8 @@ def probe_episode_available(tmdb_id, title, year, season, episode, tor_sess):
         pass
     if check_cineby(tmdb_id, title, year, season, episode):
         return "cineby"
+    if check_movy_nashville(tmdb_id, title, year, season, episode, tor_sess):
+        return "movy/nashville"
     return None
 
 
