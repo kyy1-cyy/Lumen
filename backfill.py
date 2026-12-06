@@ -16,8 +16,9 @@ FLUSH_EVERY = 5
 
 
 def fetch_discover_page(kind, page):
+    endpoint_kind = "movies" if kind == "movie" else kind
     r = watcher.get_session().get(
-        f"{watcher.VIDSPARK_DISCOVER}/{kind}?ordering=views&direction=desc&page={page}",
+        f"{watcher.VIDSPARK_DISCOVER}/{endpoint_kind}?ordering=views&direction=desc&page={page}",
         headers={"Accept": "application/json"},
         timeout=(6, 12),
     )
