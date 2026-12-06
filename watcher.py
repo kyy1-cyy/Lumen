@@ -1,3 +1,4 @@
+import base64
 import gc
 import io
 import json
@@ -38,10 +39,12 @@ R2_BUCKET = os.environ["R2_BUCKET"]
 STATE_REMOTE = f"{R2_BUCKET}/_watcher_state.json"
 SERVERS = ("vidspark", "vidup", "vixsrc")
 
-VIDSPARK_DOMAIN = "vidspark.to"
-VIDSPARK_API_BASE = "https://vidspark.to/api/vidora/v1"
+VIDSPARK_DOMAIN = "vidnext.pro"
+VIDSPARK_API_BASE = "https://vidnext.pro/api/stream/v1"
 VIDSPARK_PLAYER_KEY = os.environ["VIDSPARK_PLAYER_KEY"]
-VIDSPARK_DISCOVER = "https://vidspark.to/api/discover"
+VIDSPARK_DISCOVER = "https://vidnext.pro/api/discover"
+VIDNEXT_AES_KEY = bytes.fromhex("79f8dd4e6917a0b9de2574f99db9d06ccbc18d2b7dc1bf1f3ca91c056987b4cf")
+VIDNEXT_HLS_SERVERS = ("vidly", "j5wq", "q7mv", "f3xr")
 VIDUP_DOMAIN = "vidup.to"
 ENC_DEC_BASE = "https://enc-dec.app/api"
 VIXSRC_BASE = "https://vixsrc.to"
@@ -404,12 +407,24 @@ def parse_media_playlist(sub_url, stream_headers, proxies=None, session=None):
     return segments, durations, init_bytes, key_bytes, key_iv, media_seq
 
 
+def _decrypt_vidnext_link(link):
+    b64 = (link or "").strip().replace("-", "+").replace("_", "/")
+    if not b64:
+        return ""
+    b64 += "=" * (-len(b64) % 4)
+    raw = base64.b64decode(b64)
+    if len(raw) <= 28:
+        return ""
+    iv, ct, tag = raw[:12], raw[12:-16], raw[-16:]
+    return AES.new(VIDNEXT_AES_KEY, AES.MODE_GCM, nonce=iv).decrypt_and_verify(ct, tag).decode("utf-8")
+
+
 def resolve_vidspark(tmdb_id, season=0, episode=0, proxies=None, session=None):
     if season > 0 and episode > 0:
-        api_url = f"{VIDSPARK_API_BASE}/tv/{tmdb_id}/{season}/{episode}"
+        base_api_url = f"{VIDSPARK_API_BASE}/tv/{tmdb_id}/{season}/{episode}"
         ref = f"https://{VIDSPARK_DOMAIN}/tv/{tmdb_id}/{season}/{episode}"
     else:
-        api_url = f"{VIDSPARK_API_BASE}/movie/{tmdb_id}"
+        base_api_url = f"{VIDSPARK_API_BASE}/movie/{tmdb_id}"
         ref = f"https://{VIDSPARK_DOMAIN}/movie/{tmdb_id}"
     hdrs = {
         "Accept": "application/json",
@@ -417,18 +432,36 @@ def resolve_vidspark(tmdb_id, season=0, episode=0, proxies=None, session=None):
         "Origin": f"https://{VIDSPARK_DOMAIN}",
         "x-player-key": VIDSPARK_PLAYER_KEY,
     }
-    data = json.loads(req_text("GET", api_url, headers=hdrs, proxies=proxies, session=session))
-    if not data.get("result"):
-        raise NotFoundError("vidspark result false")
     sh = {"Referer": f"https://{VIDSPARK_DOMAIN}/", "Origin": f"https://{VIDSPARK_DOMAIN}"}
     out = []
-    for src in (data.get("sources") or []):
-        u = (src.get("url") or "").strip() if isinstance(src, dict) else ""
-        if u:
-            out.append((u, sh))
-    if not out:
-        raise NotFoundError("no vidspark sources")
-    return out
+    for srv in VIDNEXT_HLS_SERVERS:
+        api_url = base_api_url if srv == "vidly" else f"{base_api_url}?source={srv}"
+        try:
+            raw_text = req_text("GET", api_url, headers=hdrs, proxies=proxies, session=session)
+            data = json.loads(raw_text)
+        except RateLimitError:
+            raise
+        except Exception:
+            continue
+        if not data.get("result"):
+            continue
+        for src in (data.get("sources") or []):
+            if not isinstance(src, dict):
+                continue
+            enc = (src.get("link") or "").strip()
+            u = ""
+            if enc:
+                try:
+                    u = _decrypt_vidnext_link(enc).strip()
+                except Exception:
+                    u = ""
+            if not u:
+                u = (src.get("url") or "").strip()
+            if u.startswith("http") and "dash-mpd" not in u:
+                out.append((u, sh))
+        if out:
+            return out
+    raise NotFoundError("no vidnext HLS sources")
 
 
 def resolve_vidup(tmdb_id, season=0, episode=0, proxies=None, session=None):
@@ -768,12 +801,13 @@ def merge_and_upload_catalog(srv, additions, tmp_root):
 
 
 def fetch_latest_vidspark(kind, pages):
+    endpoint_kind = "movies" if kind == "movie" else kind
     rows = []
     seen = set()
     for page in range(1, pages + 1):
         try:
             r = get_session().get(
-                f"{VIDSPARK_DISCOVER}/{kind}?ordering=latest&direction=desc&page={page}",
+                f"{VIDSPARK_DISCOVER}/{endpoint_kind}?ordering=latest&direction=desc&page={page}",
                 headers={"Accept": "application/json"},
                 timeout=(6, 12),
             )
