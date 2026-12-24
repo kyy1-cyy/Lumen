@@ -255,10 +255,6 @@ def probe_episode_available(tmdb_id, title, year, season, episode, tor_sess, tor
             return "vidup"
     except Exception:
         pass
-    if check_cineby(tmdb_id, title, year, season, episode):
-        return "cineby"
-    if check_movy_nashville(tmdb_id, title, year, season, episode, tor_sess, tor_proxies):
-        return "movy/nashville"
     return None
 
 
