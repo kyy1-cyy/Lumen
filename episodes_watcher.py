@@ -166,7 +166,7 @@ def _get_movy_cfg():
     return _movy_cfg_cache
 
 
-def check_movy_nashville(tmdb_id, title, year, season, episode, tor_sess):
+def check_movy_nashville(tmdb_id, title, year, season, episode, tor_sess, tor_proxies=None):
     global _movy_rate_limited, _movy_last_call
     if _movy_rate_limited:
         return False
@@ -182,7 +182,7 @@ def check_movy_nashville(tmdb_id, title, year, season, episode, tor_sess):
         "User-Agent": cfg.get("userAgent") or watcher.UA,
     }
     sess = tor_sess if tor_sess is not None else watcher.get_session()
-    proxies = watcher.TOR_PROXIES if tor_sess is not None else None
+    proxies = tor_proxies if tor_sess is not None else None
     try:
         now = time.time()
         cached_seed = _movy_seed_cache.get(tmdb_id)
@@ -235,7 +235,7 @@ def check_movy_nashville(tmdb_id, title, year, season, episode, tor_sess):
         return False
 
 
-def probe_episode_available(tmdb_id, title, year, season, episode, tor_sess):
+def probe_episode_available(tmdb_id, title, year, season, episode, tor_sess, tor_proxies=None):
     try:
         m, _ = watcher.resolve_vidspark(tmdb_id, season, episode)
         if m:
@@ -249,7 +249,7 @@ def probe_episode_available(tmdb_id, title, year, season, episode, tor_sess):
     except Exception:
         pass
     try:
-        proxies = watcher.TOR_PROXIES if tor_sess is not None else None
+        proxies = tor_proxies if tor_sess is not None else None
         m, _ = watcher.resolve_vidup(tmdb_id, season, episode, proxies=proxies, session=tor_sess)
         if m:
             return "vidup"
@@ -257,7 +257,7 @@ def probe_episode_available(tmdb_id, title, year, season, episode, tor_sess):
         pass
     if check_cineby(tmdb_id, title, year, season, episode):
         return "cineby"
-    if check_movy_nashville(tmdb_id, title, year, season, episode, tor_sess):
+    if check_movy_nashville(tmdb_id, title, year, season, episode, tor_sess, tor_proxies):
         return "movy/nashville"
     return None
 
@@ -303,11 +303,11 @@ def run_episodes_watcher():
     shows_to_check.sort(key=lambda x: (0 if x["is_airing"] else 1, x["tmdb"]))
     print(f"Shows to check (airing + new in Vidspark): {len(shows_to_check)}")
 
-    tor_sess = None
+    tor_sess, tor_proxies = None, None
     try:
-        tor_sess = watcher.make_tor_session()
+        tor_sess, tor_proxies = watcher.make_tor_session()
     except Exception:
-        tor_sess = None
+        tor_sess, tor_proxies = None, None
 
     probes_used = 0
     newly_confirmed = 0
@@ -338,7 +338,7 @@ def run_episodes_watcher():
             if probes_used >= MAX_PROBES_PER_RUN:
                 break
             probes_used += 1
-            hit = probe_episode_available(tid, show["title"], show["year"], season, ep, tor_sess)
+            hit = probe_episode_available(tid, show["title"], show["year"], season, ep, tor_sess, tor_proxies)
             if hit:
                 confirmed.add(ep)
                 newly_confirmed += 1

@@ -94,11 +94,11 @@ def run_verifier():
     batch = flat[cursor:cursor + BATCH_SIZE]
     next_cursor = (cursor + len(batch)) % total
 
-    tor_sess = None
+    tor_sess, tor_proxies = None, None
     try:
-        tor_sess = watcher.make_tor_session()
+        tor_sess, tor_proxies = watcher.make_tor_session()
     except Exception:
-        tor_sess = None
+        tor_sess, tor_proxies = None, None
 
     ok_count = 0
     miss_count = 0
@@ -106,7 +106,7 @@ def run_verifier():
 
     for tid, sn, en in batch:
         mkey = f"{tid}:{sn}:{en}"
-        hit = episodes_watcher.probe_episode_available(tid, "", 0, sn, en, tor_sess)
+        hit = episodes_watcher.probe_episode_available(tid, "", 0, sn, en, tor_sess, tor_proxies)
         if hit:
             ok_count += 1
             misses.pop(mkey, None)
