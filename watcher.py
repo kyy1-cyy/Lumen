@@ -857,10 +857,12 @@ def run_watcher():
     seen_m_q = state.setdefault("seen_movie_qualities", {})
     seen_t_q = state.setdefault("seen_tv_qualities", {})
     delayed = state.setdefault("delayed", {})
-    recent_upgrades = {
-        str(k): int(v) for k, v in (state.get("recent_upgrades") or {}).items()
-        if now - int(v) <= 3 * 86400
-    }
+    raw_recent = [
+        (str(k), int(v)) for k, v in (state.get("recent_upgrades") or {}).items()
+        if int(v) > 0
+    ]
+    raw_recent.sort(key=lambda kv: kv[1], reverse=True)
+    recent_upgrades = dict(raw_recent[:8])
     state["recent_upgrades"] = recent_upgrades
     failed_until = {
         k: int(v) for k, v in (state.get("failed_until") or {}).items()
